@@ -13,7 +13,7 @@ export GST_VIRTUAL_SD_DISP_WIDTH=1920
 export GST_VIRTUAL_SD_DISP_HEIGHT=1080
 export GST_VIDEO_WINDOW_BOX_MODE='y'
 export GST_ENABLE_SVP=1
-export XDG_RUNTIME_DIR=/run
+#export XDG_RUNTIME_DIR=/run
 export LD_PRELOAD=libwayland-client.so.0:libwayland-egl.so.1:libnxclient.so:libsrai.so:libwidevine_tl.so:liboemcrypto_tl.so:libplayready30pk.so
 
 # Either use brcmsink or westeros sink
@@ -41,6 +41,13 @@ if [ ! -d /usr/lib/wpe-webkit-1.1 ]; then
         ln -s $SOURCE/usr/lib/wpe-webkit-1.1 /usr/lib/wpe-webkit-1.1
 fi
 
+if [ ! -d /usr/libexec/wpe-webkit-2.0 ]; then
+        ln -s $SOURCE/usr/libexec/wpe-webkit-2.0 /usr/libexec/wpe-webkit-2.0
+fi
+if [ ! -d /usr/lib/wpe-webkit-2.0 ]; then
+        ln -s $SOURCE/usr/lib/wpe-webkit-2.0 /usr/lib/wpe-webkit-2.0
+fi
+
 if [ $USE_BRCM_SINK -eq 1 ]; then
 
 	export GST_PLUGIN_SYSTEM_PATH=$GST_PLUGIN_SYSTEM_PATH:$SOURCE/brcmsink
@@ -49,4 +56,4 @@ if [ $USE_BRCM_SINK -eq 1 ]; then
 fi
 
 cd /usr/bin/
-$SOURCE/usr/bin/cog $1
+$SOURCE/usr/bin/cog "$@"

@@ -44,6 +44,9 @@ cp -pf "${BOARD_DIR}/wpeframework.sh" "${ROOTFS_DIR}"
 # cog launcher
 cp -pf "${BOARD_DIR}/cog.sh" "${ROOTFS_DIR}"
 
+cp -pf "${BOARD_DIR}/minib.sh" "${ROOTFS_DIR}"
+cp -pf "${BOARD_DIR}/westeros.sh" "${ROOTFS_DIR}"
+
 # WebServer path
 mkdir -p "${ROOTFS_DIR}/www"
 

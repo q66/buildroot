@@ -1,0 +1,1559 @@
+From 6cae1c9c335e997d9fabdffa63da06d76287edf6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Nina=20Kolesov=C3=A1?= <nina@igalia.com>
+Date: Fri, 13 Feb 2026 17:39:43 +0100
+Subject: [PATCH] prototype buffer passing with nexus surfaces
+
+---
+ Source/WebCore/PlatformWPE.cmake              |   1 +
+ Source/WebCore/SourcesWPE.txt                 |   1 +
+ .../platform/graphics/PlatformDisplay.cpp     |   2 +-
+ .../platform/graphics/PlatformDisplay.h       |   5 +-
+ .../platform/graphics/egl/GLDisplay.cpp       |  18 ++
+ .../WebCore/platform/graphics/egl/GLDisplay.h |   2 +-
+ .../egl/PlatformDisplayBroadcomNexus.cpp      |  73 +++++++
+ .../egl/PlatformDisplayBroadcomNexus.h        |  47 +++++
+ Source/WebKit/PlatformWPE.cmake               |   4 +
+ .../WebKit/Shared/WebPageCreationParameters.h |   4 +-
+ ...WebPageCreationParameters.serialization.in |   2 +-
+ .../API/glib/WebKitProtocolHandler.cpp        |   5 +
+ .../UIProcess/API/wpe/WPEWebViewPlatform.cpp  |   2 +-
+ Source/WebKit/UIProcess/WebPageProxy.cpp      |   2 +-
+ Source/WebKit/UIProcess/WebPageProxy.h        |   6 +-
+ .../glib/AcceleratedBackingStore.messages.in  |   4 +
+ .../glib/RendererBufferDescription.h          |   3 +
+ .../UIProcess/wpe/AcceleratedBackingStore.cpp |  20 ++
+ .../UIProcess/wpe/AcceleratedBackingStore.h   |   7 +
+ .../WebKit/UIProcess/wpe/WebPageProxyWPE.cpp  |   6 +-
+ Source/WebKit/WPEPlatform/CMakeLists.txt      |   7 +
+ .../wpe/WPEBufferBroadcomNexus.cpp            | 194 ++++++++++++++++++
+ .../WPEPlatform/wpe/WPEBufferBroadcomNexus.h  |  44 ++++
+ .../wpe/wayland/WPEDisplayWayland.cpp         |  26 +++
+ .../wpe/wayland/WPEViewWayland.cpp            |  90 ++++++++
+ .../AcceleratedSurface.cpp                    | 113 +++++++++-
+ .../CoordinatedGraphics/AcceleratedSurface.h  |  21 +-
+ .../DrawingAreaCoordinatedGraphicsGLib.cpp    |   2 +-
+ .../DrawingAreaCoordinatedGraphicsGLib.h      |   2 +-
+ .../CoordinatedGraphics/LayerTreeHost.cpp     |   2 +-
+ .../CoordinatedGraphics/LayerTreeHost.h       |   2 +-
+ .../ThreadedCompositor.cpp                    |   2 +-
+ .../CoordinatedGraphics/ThreadedCompositor.h  |   2 +-
+ .../WebKit/WebProcess/WebPage/DrawingArea.h   |   2 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.cpp  |   2 +-
+ Source/WebKit/WebProcess/WebPage/WebPage.h    |   8 +-
+ .../WebProcess/WebPage/WebPage.messages.in    |   2 +-
+ .../WebProcess/WebPage/glib/WebPageGLib.cpp   |   5 +
+ .../WebProcess/WebPage/wpe/WebPageWPE.cpp     |   2 +-
+ .../WebKit/WebProcess/glib/WebProcessGLib.cpp |  11 +
+ Source/cmake/OptionsWPE.cmake                 |  10 +
+ Tools/wpe/backends/fdo/WindowViewBackend.h    |   3 +-
+ 42 files changed, 723 insertions(+), 43 deletions(-)
+ create mode 100644 Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.cpp
+ create mode 100644 Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.h
+ create mode 100644 Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.cpp
+ create mode 100644 Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.h
+
+diff --git a/Source/WebCore/PlatformWPE.cmake b/Source/WebCore/PlatformWPE.cmake
+index 7f18ca5559..dcb95b4aa6 100644
+--- a/Source/WebCore/PlatformWPE.cmake
++++ b/Source/WebCore/PlatformWPE.cmake
+@@ -53,6 +53,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+     platform/graphics/android/GraphicsContextGLTextureMapperAndroid.h
+     platform/graphics/android/PlatformDisplayAndroid.h
+ 
++    platform/graphics/egl/PlatformDisplayBroadcomNexus.h
+     platform/graphics/egl/PlatformDisplayDefault.h
+     platform/graphics/egl/PlatformDisplaySurfaceless.h
+ 
+diff --git a/Source/WebCore/SourcesWPE.txt b/Source/WebCore/SourcesWPE.txt
+index eb48da5023..2992c63f20 100644
+--- a/Source/WebCore/SourcesWPE.txt
++++ b/Source/WebCore/SourcesWPE.txt
+@@ -82,6 +82,7 @@ platform/graphics/egl/GLDisplay.cpp @no-unify
+ platform/graphics/egl/GLFence.cpp @no-unify
+ platform/graphics/egl/GLFenceEGL.cpp @no-unify
+ platform/graphics/egl/GLFenceGL.cpp @no-unify
++platform/graphics/egl/PlatformDisplayBroadcomNexus.cpp @no-unify
+ platform/graphics/egl/PlatformDisplayDefault.cpp @no-unify
+ platform/graphics/egl/PlatformDisplaySurfaceless.cpp @no-unify
+ 
+diff --git a/Source/WebCore/platform/graphics/PlatformDisplay.cpp b/Source/WebCore/platform/graphics/PlatformDisplay.cpp
+index 64150da395..5434ad5862 100644
+--- a/Source/WebCore/platform/graphics/PlatformDisplay.cpp
++++ b/Source/WebCore/platform/graphics/PlatformDisplay.cpp
+@@ -171,7 +171,7 @@ bool PlatformDisplay::destroyEGLImage(EGLImage image) const
+     return m_eglDisplay->destroyImage(image);
+ }
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ const Vector<GLDisplay::BufferFormat>& PlatformDisplay::bufferFormats()
+ {
+     return m_eglDisplay->bufferFormats();
+diff --git a/Source/WebCore/platform/graphics/PlatformDisplay.h b/Source/WebCore/platform/graphics/PlatformDisplay.h
+index bc0c4075d9..f72d499a13 100644
+--- a/Source/WebCore/platform/graphics/PlatformDisplay.h
++++ b/Source/WebCore/platform/graphics/PlatformDisplay.h
+@@ -77,6 +77,9 @@ public:
+ #if OS(ANDROID)
+         Android,
+ #endif
++#if USE(NEXUS)
++        BroadcomNexus,
++#endif
+ #if PLATFORM(GTK) || OS(ANDROID)
+         Default,
+ #endif
+@@ -94,7 +97,7 @@ public:
+ 
+     EGLImage createEGLImage(EGLContext, EGLenum target, EGLClientBuffer, const Vector<EGLAttrib>&) const;
+     bool destroyEGLImage(EGLImage) const;
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     const Vector<GLDisplay::BufferFormat>& bufferFormats();
+ #endif
+ #if USE(GBM) && USE(GSTREAMER)
+diff --git a/Source/WebCore/platform/graphics/egl/GLDisplay.cpp b/Source/WebCore/platform/graphics/egl/GLDisplay.cpp
+index 8d5d633c62..352457ad1f 100644
+--- a/Source/WebCore/platform/graphics/egl/GLDisplay.cpp
++++ b/Source/WebCore/platform/graphics/egl/GLDisplay.cpp
+@@ -41,6 +41,9 @@
+ #include <wtf/NeverDestroyed.h>
+ #elif USE(GBM)
+ #include <drm_fourcc.h>
++#elif USE(NEXUS)
++#include <drm_fourcc.h>
++#include <wtf/NeverDestroyed.h>
+ #endif
+ 
+ #if !USE(LIBEPOXY)
+@@ -286,4 +289,19 @@ const Vector<GLDisplay::BufferFormat>& GLDisplay::bufferFormats()
+ }
+ #endif // OS(ANDROID)
+ 
++#if USE(NEXUS)
++const Vector<GLDisplay::BufferFormat>& GLDisplay::bufferFormats()
++{
++    static LazyNeverDestroyed<Vector<GLDisplay::BufferFormat>> formats;
++    static std::once_flag flag;
++    std::call_once(flag, []() {
++        formats.construct();
++        // Nothing else appears to be supported for Nexus buffers that
++        // can be used to back EGLImages, so only add this for now.
++        formats->append(GLDisplay::BufferFormat(DRM_FORMAT_ABGR8888));
++    });
++    return formats.get();
++}
++#endif
++
+ } // namespace WebCore
+diff --git a/Source/WebCore/platform/graphics/egl/GLDisplay.h b/Source/WebCore/platform/graphics/egl/GLDisplay.h
+index 9b2622aaaa..c80da550d1 100644
+--- a/Source/WebCore/platform/graphics/egl/GLDisplay.h
++++ b/Source/WebCore/platform/graphics/egl/GLDisplay.h
+@@ -67,7 +67,7 @@ public:
+     };
+     const Extensions& extensions() const { return m_extensions; }
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     struct BufferFormat {
+         FourCC fourcc { 0 };
+ #if USE(GBM)
+diff --git a/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.cpp b/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.cpp
+new file mode 100644
+index 0000000000..65bbdd1960
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.cpp
+@@ -0,0 +1,73 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE COMPUTER, INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE COMPUTER, INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "PlatformDisplayBroadcomNexus.h"
++
++#if USE(NEXUS)
++
++#include "GLContext.h"
++#include <epoxy/egl.h>
++#include <nxclient.h>
++
++namespace WebCore {
++
++std::unique_ptr<PlatformDisplayBroadcomNexus> PlatformDisplayBroadcomNexus::create()
++{
++    NxClient_JoinSettings joinSettings;
++    NxClient_GetDefaultJoinSettings(&joinSettings);
++    SAFE_SPRINTF(std::span { joinSettings.name }, "%s", "WPE_WebProcess"_s);
++
++    NEXUS_Error rc = NxClient_Join(&joinSettings);
++    /* not running on nexus */
++    if (rc != NEXUS_SUCCESS)
++        return nullptr;
++
++    auto glDisplay = GLDisplay::create(eglGetDisplay(EGL_DEFAULT_DISPLAY));
++    if (!glDisplay) {
++        WTFLogAlways("Could not create default EGL display: %s. Aborting...", GLContext::lastErrorString());
++        CRASH();
++    }
++
++    return std::unique_ptr<PlatformDisplayBroadcomNexus>(new PlatformDisplayBroadcomNexus(glDisplay.releaseNonNull()));
++}
++
++PlatformDisplayBroadcomNexus::PlatformDisplayBroadcomNexus(Ref<GLDisplay>&& glDisplay)
++    : PlatformDisplay(WTF::move(glDisplay))
++{
++#if ENABLE(WEBGL)
++    m_anglePlatform = 0;
++    m_angleNativeDisplay = EGL_DEFAULT_DISPLAY;
++#endif
++}
++
++PlatformDisplayBroadcomNexus::~PlatformDisplayBroadcomNexus()
++{
++    NxClient_Uninit();
++}
++
++} // namespace WebCore
++
++#endif // USE(NEXUS)
+diff --git a/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.h b/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.h
+new file mode 100644
+index 0000000000..54ca7d356b
+--- /dev/null
++++ b/Source/WebCore/platform/graphics/egl/PlatformDisplayBroadcomNexus.h
+@@ -0,0 +1,47 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE COMPUTER, INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE COMPUTER, INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#pragma once
++
++#if USE(NEXUS)
++
++#include "PlatformDisplay.h"
++
++namespace WebCore {
++
++class PlatformDisplayBroadcomNexus final : public PlatformDisplay {
++public:
++    static std::unique_ptr<PlatformDisplayBroadcomNexus> create();
++
++    virtual ~PlatformDisplayBroadcomNexus();
++private:
++    explicit PlatformDisplayBroadcomNexus(Ref<GLDisplay>&&);
++
++    Type type() const override { return PlatformDisplay::Type::BroadcomNexus; }
++};
++
++} // namespace WebCore
++
++#endif // USE(NEXUS)
+diff --git a/Source/WebKit/PlatformWPE.cmake b/Source/WebKit/PlatformWPE.cmake
+index e0e3a81853..6061e3a167 100644
+--- a/Source/WebKit/PlatformWPE.cmake
++++ b/Source/WebKit/PlatformWPE.cmake
+@@ -487,6 +487,10 @@ if (USE_OPENXR)
+    list(APPEND WebKit_LIBRARIES OpenXR::openxr_loader)
+ endif ()
+ 
++if (USE_NEXUS)
++    list(APPEND WebCore_LIBRARIES nexus nxclient)
++endif ()
++
+ if (ENABLE_BUBBLEWRAP_SANDBOX)
+     list(APPEND WebKit_LIBRARIES Libseccomp::Libseccomp)
+ endif ()
+diff --git a/Source/WebKit/Shared/WebPageCreationParameters.h b/Source/WebKit/Shared/WebPageCreationParameters.h
+index 89788953d7..1fe7c737ad 100644
+--- a/Source/WebKit/Shared/WebPageCreationParameters.h
++++ b/Source/WebKit/Shared/WebPageCreationParameters.h
+@@ -75,7 +75,7 @@
+ #include "WebExtensionControllerParameters.h"
+ #endif
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ #include "RendererBufferFormat.h"
+ #endif
+ 
+@@ -352,7 +352,7 @@ struct WebPageCreationParameters {
+ #endif
+ 
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     Vector<RendererBufferFormat> preferredBufferFormats { };
+ #endif
+ #endif
+diff --git a/Source/WebKit/Shared/WebPageCreationParameters.serialization.in b/Source/WebKit/Shared/WebPageCreationParameters.serialization.in
+index 4ca6fc6202..63f273cfe2 100644
+--- a/Source/WebKit/Shared/WebPageCreationParameters.serialization.in
++++ b/Source/WebKit/Shared/WebPageCreationParameters.serialization.in
+@@ -267,7 +267,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
+ #endif
+ 
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     Vector<WebKit::RendererBufferFormat> preferredBufferFormats;
+ #endif
+ #endif
+diff --git a/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp b/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
+index 30e62fbb46..513c6b0458 100644
+--- a/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
++++ b/Source/WebKit/UIProcess/API/glib/WebKitProtocolHandler.cpp
+@@ -276,6 +276,11 @@ static String renderBufferDescription(WebKitURISchemeRequest* request)
+         case RendererBufferDescription::Type::AHardwareBuffer:
+             bufferDescription.append("AHardwareBuffer: "_s, formatName);
+             break;
++#endif
++#if USE(NEXUS)
++        case RendererBufferDescription::Type::BroadcomNexus:
++            bufferDescription.append("BroadcomNexus"_s);
++            break;
+ #endif
+         }
+         switch (description.usage) {
+diff --git a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+index 4fba18a1fb..d98865c4f8 100644
+--- a/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
++++ b/Source/WebKit/UIProcess/API/wpe/WPEWebViewPlatform.cpp
+@@ -116,7 +116,7 @@ ViewPlatform::ViewPlatform(WPEDisplay* display, const API::PageConfiguration& co
+         auto& webView = *reinterpret_cast<ViewPlatform*>(userData);
+         webView.toplevelStateChanged(previousState, wpe_view_get_toplevel_state(view));
+     }), this);
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     g_signal_connect(m_wpeView.get(), "preferred-buffer-formats-changed", G_CALLBACK(+[](WPEView*, gpointer userData) {
+         auto& webView = *reinterpret_cast<ViewPlatform*>(userData);
+         webView.page().preferredBufferFormatsDidChange();
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.cpp b/Source/WebKit/UIProcess/WebPageProxy.cpp
+index ebf7f14902..4754b14ff3 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.cpp
++++ b/Source/WebKit/UIProcess/WebPageProxy.cpp
+@@ -12652,7 +12652,7 @@ WebPageCreationParameters WebPageProxy::creationParameters(WebProcessProxy& proc
+         parameters.machBootstrapHandle = SandboxExtension::createHandleForMachBootstrapExtension();
+ #endif
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     parameters.preferredBufferFormats = preferredBufferFormats();
+ #endif
+ 
+diff --git a/Source/WebKit/UIProcess/WebPageProxy.h b/Source/WebKit/UIProcess/WebPageProxy.h
+index 7f281cfdc8..47d990e22d 100644
+--- a/Source/WebKit/UIProcess/WebPageProxy.h
++++ b/Source/WebKit/UIProcess/WebPageProxy.h
+@@ -639,7 +639,7 @@ struct WebURLSchemeHandlerIdentifierType;
+ struct WebUndoStepIDType;
+ struct WebsitePoliciesData;
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ struct RendererBufferFormat;
+ #endif
+ 
+@@ -2678,7 +2678,7 @@ public:
+     OptionSet<WebCore::AdvancedPrivacyProtections> advancedPrivacyProtectionsPolicies() const { return m_advancedPrivacyProtectionsPolicies; }
+ #endif
+ 
+-#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange();
+ #endif
+ 
+@@ -2882,7 +2882,7 @@ public:
+     void resetPointerLockState(void);
+ #endif
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     Vector<RendererBufferFormat> preferredBufferFormats() const;
+ #endif
+ 
+diff --git a/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in b/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
+index 49092f0852..c4167a02b7 100644
+--- a/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
++++ b/Source/WebKit/UIProcess/glib/AcceleratedBackingStore.messages.in
+@@ -33,6 +33,10 @@ messages -> AcceleratedBackingStore {
+     DidCreateAndroidBuffer(uint64_t id, RefPtr<AHardwareBuffer> androidBuffer)
+ #endif
+ 
++#if USE(NEXUS)
++    DidCreateNexusSurface(uint64_t id, uintptr_t surfaceHandle)
++#endif
++
+     DidDestroyBuffer(uint64_t id)
+     Frame(uint64_t id, Vector<WebCore::IntRect, 1> damage, UnixFileDescriptor syncFD)
+ 
+diff --git a/Source/WebKit/UIProcess/glib/RendererBufferDescription.h b/Source/WebKit/UIProcess/glib/RendererBufferDescription.h
+index 202a9a17f6..7b45f6b2df 100644
+--- a/Source/WebKit/UIProcess/glib/RendererBufferDescription.h
++++ b/Source/WebKit/UIProcess/glib/RendererBufferDescription.h
+@@ -36,6 +36,9 @@ struct RendererBufferDescription {
+         SharedMemory,
+ #if OS(ANDROID)
+         AHardwareBuffer,
++#endif
++#if USE(NEXUS)
++        BroadcomNexus,
+ #endif
+     };
+ 
+diff --git a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+index c2cd4dae5b..4e007c9c80 100644
+--- a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
++++ b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.cpp
+@@ -45,6 +45,10 @@
+ #include <drm/drm_fourcc.h>
+ #endif
+ 
++#if USE(NEXUS)
++#include <wpe/WPEBufferBroadcomNexus.h>
++#endif
++
+ WTF_IGNORE_WARNINGS_IN_THIRD_PARTY_CODE_BEGIN
+ #include <skia/core/SkColorSpace.h>
+ #include <skia/core/SkPixmap.h>
+@@ -185,6 +189,17 @@ void AcceleratedBackingStore::didCreateAndroidBuffer(uint64_t id, RefPtr<AHardwa
+ }
+ #endif // OS(ANDROID)
+ 
++#if USE(NEXUS)
++void AcceleratedBackingStore::didCreateNexusSurface(uint64_t id, uintptr_t surfaceHandle)
++{
++    auto buffer = adoptGRef(WPE_BUFFER(wpe_buffer_broadcom_nexus_new(wpe_view_get_display(m_wpeView.get()), surfaceHandle)));
++    m_bufferIDs.add(buffer.get(), id);
++    m_buffers.add(id, WTF::move(buffer));
++
++    notifyBufferConfigurationIfNeeded();
++}
++#endif
++
+ void AcceleratedBackingStore::didDestroyBuffer(uint64_t id)
+ {
+     if (auto buffer = m_buffers.take(id))
+@@ -363,6 +378,11 @@ RendererBufferDescription AcceleratedBackingStore::bufferDescription() const
+         description.fourcc = wpe_buffer_android_get_format(bufferAndroid);
+     }
+ #endif // OS(ANDROID)
++#if USE(NEXUS)
++    else if (WPE_IS_BUFFER_BROADCOM_NEXUS(buffer)) {
++        description.type = RendererBufferDescription::Type::BroadcomNexus;
++    }
++#endif
+ 
+     return description;
+ }
+diff --git a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.h b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.h
+index b1fb18805e..c0d0eeb805 100644
+--- a/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.h
++++ b/Source/WebKit/UIProcess/wpe/AcceleratedBackingStore.h
+@@ -44,6 +44,10 @@ typedef struct _WPEView WPEView;
+ typedef struct AHardwareBuffer AHardwareBuffer;
+ #endif
+ 
++#if USE(NEXUS)
++#include <nexus_surface.h>
++#endif
++
+ namespace WebCore {
+ class ShareableBitmapHandle;
+ }
+@@ -86,6 +90,9 @@ private:
+     void didCreateSHMBuffer(uint64_t id, WebCore::ShareableBitmapHandle&&);
+ #if OS(ANDROID)
+     void didCreateAndroidBuffer(uint64_t id, RefPtr<AHardwareBuffer>&&);
++#endif
++#if USE(NEXUS)
++    void didCreateNexusSurface(uint64_t id, uintptr_t);
+ #endif
+     void didChangeBufferConfiguration(uint32_t bufferCount);
+     void didDestroyBuffer(uint64_t id);
+diff --git a/Source/WebKit/UIProcess/wpe/WebPageProxyWPE.cpp b/Source/WebKit/UIProcess/wpe/WebPageProxyWPE.cpp
+index 88e1a927dd..067330a1c7 100644
+--- a/Source/WebKit/UIProcess/wpe/WebPageProxyWPE.cpp
++++ b/Source/WebKit/UIProcess/wpe/WebPageProxyWPE.cpp
+@@ -45,11 +45,11 @@
+ #include <wpe/wpe-platform.h>
+ #endif
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ #include "RendererBufferFormat.h"
+ #endif
+ 
+-#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ #include "MessageSenderInlines.h"
+ #include "WebPageMessages.h"
+ #endif
+@@ -126,7 +126,7 @@ void WebPageProxy::setInputMethodState(std::optional<InputMethodState>&& state)
+         static_cast<PageClientImpl&>(*pageClient).setInputMethodState(WTF::move(state));
+ }
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ Vector<RendererBufferFormat> WebPageProxy::preferredBufferFormats() const
+ {
+ #if ENABLE(WPE_PLATFORM)
+diff --git a/Source/WebKit/WPEPlatform/CMakeLists.txt b/Source/WebKit/WPEPlatform/CMakeLists.txt
+index 1f746df894..ff09354600 100644
+--- a/Source/WebKit/WPEPlatform/CMakeLists.txt
++++ b/Source/WebKit/WPEPlatform/CMakeLists.txt
+@@ -13,6 +13,7 @@ configure_file(wpe/WPEVersion.h.in ${WPEPlatform_DERIVED_SOURCES_DIR}/wpe/WPEVer
+ set(WPEPlatform_SOURCES
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBuffer.cpp
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferAndroid.cpp
++    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferBroadcomNexus.cpp
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferDMABuf.cpp
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferFormats.cpp
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferSHM.cpp
+@@ -48,6 +49,7 @@ set(WPEPlatform_SOURCES
+ set(WPEPlatform_INSTALLED_HEADERS
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBuffer.h
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferAndroid.h
++    ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferBroadcomNexus.h
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferDMABuf.h
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferFormats.h
+     ${WEBKIT_DIR}/WPEPlatform/wpe/WPEBufferSHM.h
+@@ -111,8 +113,13 @@ set(WPEPlatform_LIBRARIES
+     WebKit::WTF
+     XkbCommon::XkbCommon
+     bmalloc
++    rt
+ )
+ 
++if (USE_NEXUS)
++    list(APPEND WPEPlatform_LIBRARIES nexus nxclient)
++endif ()
++
+ if (USE_GBM)
+     list(APPEND WPEPlatform_LIBRARIES GBM::GBM)
+ endif ()
+diff --git a/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.cpp b/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.cpp
+new file mode 100644
+index 0000000000..8f1c95d87a
+--- /dev/null
++++ b/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.cpp
+@@ -0,0 +1,194 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE COMPUTER, INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE COMPUTER, INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#include "config.h"
++#include "WPEBufferBroadcomNexus.h"
++
++#if USE(NEXUS)
++
++#include "WPEDisplayPrivate.h"
++#include <array>
++#include <epoxy/egl.h>
++#include <wtf/glib/GUniquePtr.h>
++#include <wtf/glib/WTFGType.h>
++
++#include <nexus_platform.h>
++#include <nexus_surface.h>
++
++struct _WPEBufferBroadcomNexusPrivate {
++    GBytes *surfaceMemory;
++    EGLImage eglImage;
++    uintptr_t surfaceHandle;
++};
++
++WEBKIT_DEFINE_FINAL_TYPE(WPEBufferBroadcomNexus, wpe_buffer_broadcom_nexus, WPE_TYPE_BUFFER, WPEBuffer)
++
++static void wpeBufferNexusDisposeEGLImageIfNeeded(WPEBufferBroadcomNexus* buffer)
++{
++    auto* priv = buffer->priv;
++    if (!priv->eglImage)
++        return;
++
++    auto* eglImage = std::exchange(priv->eglImage, nullptr);
++    auto* display = wpe_buffer_get_display(WPE_BUFFER(buffer));
++    if (!display)
++        return;
++
++    if (auto* eglDisplay = wpe_display_get_egl_display(display, nullptr)) {
++        static PFNEGLDESTROYIMAGEPROC s_eglDestroyImageKHR;
++        if (!s_eglDestroyImageKHR)
++            s_eglDestroyImageKHR = reinterpret_cast<PFNEGLDESTROYIMAGEPROC>(epoxy_eglGetProcAddress("eglDestroyImageKHR"));
++        s_eglDestroyImageKHR(eglDisplay, eglImage);
++    }
++}
++
++static void wpeBufferBroadcomNexusDispose(GObject* object)
++{
++    WPEBufferBroadcomNexus* buffer = WPE_BUFFER_BROADCOM_NEXUS(object);
++
++    wpeBufferNexusDisposeEGLImageIfNeeded(WPE_BUFFER_BROADCOM_NEXUS(object));
++    NEXUS_Surface_Destroy(reinterpret_cast<NEXUS_SurfaceHandle>(buffer->priv->surfaceHandle));
++
++    G_OBJECT_CLASS(wpe_buffer_broadcom_nexus_parent_class)->dispose(object);
++}
++
++static gpointer wpeBufferNexusImportToEGLImage(WPEBuffer* buffer, GError** error)
++{
++    auto* priv = WPE_BUFFER_BROADCOM_NEXUS(buffer)->priv;
++    auto* display = wpe_buffer_get_display(buffer);
++    if (!display) {
++        priv->eglImage = nullptr;
++        g_set_error_literal(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "The WPE display of buffer has already been closed");
++        return nullptr;
++    }
++
++    if (priv->eglImage)
++        return priv->eglImage;
++
++    GUniqueOutPtr<GError> eglError;
++    auto* eglDisplay = wpe_display_get_egl_display(display, &eglError.outPtr());
++    if (eglDisplay == EGL_NO_DISPLAY) {
++        g_set_error(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "Failed to get EGLDisplay when importing buffer to EGL image: %s", eglError->message);
++        return nullptr;
++    }
++
++    // Epoxy requires a current context for the symbol resolver to work automatically.
++    static PFNEGLCREATEIMAGEKHRPROC s_eglCreateImageKHR;
++    if (!s_eglCreateImageKHR) {
++        if (epoxy_has_egl_extension(eglDisplay, "EGL_KHR_image_base"))
++            s_eglCreateImageKHR = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(epoxy_eglGetProcAddress("eglCreateImageKHR"));
++    }
++    if (!s_eglCreateImageKHR) {
++        g_set_error_literal(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "Failed to import buffer to EGL image: eglCreateImageKHR not found");
++        return nullptr;
++    }
++
++    std::array<EGLint, 1> attributes { EGL_NONE };
++
++    priv->eglImage = s_eglCreateImageKHR(eglDisplay, EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR, reinterpret_cast<EGLClientBuffer>(priv->surfaceHandle), attributes.data());
++    if (!priv->eglImage)
++        g_set_error(error, WPE_BUFFER_ERROR, WPE_BUFFER_ERROR_IMPORT_FAILED, "Failed to import buffer to EGL image: eglCreateImageKHR failed with error %#04x", eglGetError());
++    return priv->eglImage;
++}
++
++static void wpe_buffer_broadcom_nexus_class_init(WPEBufferBroadcomNexusClass* bufferBroadcomNexusClass)
++{
++    GObjectClass* objectClass = G_OBJECT_CLASS(bufferBroadcomNexusClass);
++    objectClass->dispose = wpeBufferBroadcomNexusDispose;
++
++    WPEBufferClass* bufferClass = WPE_BUFFER_CLASS(bufferBroadcomNexusClass);
++    bufferClass->import_to_egl_image = wpeBufferNexusImportToEGLImage;
++}
++
++WPEBufferBroadcomNexus* wpe_buffer_broadcom_nexus_new(WPEDisplay *display, uintptr_t surfaceHandle)
++{
++    g_return_val_if_fail(WPE_IS_DISPLAY(display), nullptr);
++
++    auto* buffer = WPE_BUFFER_BROADCOM_NEXUS(g_object_new(WPE_TYPE_BUFFER_BROADCOM_NEXUS,
++        "display", display,
++        nullptr));
++
++    buffer->priv->surfaceHandle = surfaceHandle;
++
++    return buffer;
++}
++
++uintptr_t wpe_buffer_broadcom_nexus_get_surface_handle(WPEBufferBroadcomNexus* buffer)
++{
++    return buffer->priv->surfaceHandle;
++}
++
++GBytes *wpe_buffer_broadcom_nexus_get_memory(WPEBufferBroadcomNexus *buffer, unsigned short* width, unsigned short* height, unsigned int* stride)
++{
++    auto surfaceHandle = reinterpret_cast<NEXUS_SurfaceHandle>(buffer->priv->surfaceHandle);
++    bool colorSwap = false;
++
++    NEXUS_SurfaceCreateSettings createSettings;
++    NEXUS_Surface_GetCreateSettings(surfaceHandle, &createSettings);
++
++    switch (createSettings.pixelFormat) {
++        case NEXUS_PixelFormat_eA8_R8_G8_B8:
++        case NEXUS_PixelFormat_eX8_R8_G8_B8:
++            // Can be used as is
++            break;
++        case NEXUS_PixelFormat_eA8_B8_G8_R8:
++        case NEXUS_PixelFormat_eX8_B8_G8_R8:
++            // Need to swap red and blue channels
++            colorSwap = true;
++            break;
++        default:
++            // Buffer can't be used for wayland shm
++            return nullptr;
++    }
++
++    NEXUS_SurfaceMemory surfaceMemory;
++    NEXUS_Surface_GetMemory(surfaceHandle, &surfaceMemory);
++
++    if (width)
++        *width = createSettings.width;
++    if (height)
++        *height = createSettings.height;
++    if (stride)
++        *stride = surfaceMemory.pitch;
++
++    auto *bufMem = static_cast<unsigned char *>(surfaceMemory.buffer);
++
++    if (colorSwap) {
++        // A gross (slow) hack to turn ABGR data into ARGB for wayland shm buffers
++        for (size_t i = 0; i < surfaceMemory.bufferSize; i += 4)
++            std::swap(bufMem[i], bufMem[i + 2]);
++    }
++
++    buffer->priv->surfaceMemory = g_bytes_new_static(surfaceMemory.buffer, surfaceMemory.bufferSize);
++    return buffer->priv->surfaceMemory;
++}
++
++void wpe_buffer_broadcom_nexus_surface_flush(WPEBufferBroadcomNexus *buffer)
++{
++    g_bytes_unref(buffer->priv->surfaceMemory);
++    NEXUS_Surface_Flush(reinterpret_cast<NEXUS_SurfaceHandle>(buffer->priv->surfaceHandle));
++}
++
++#endif
+diff --git a/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.h b/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.h
+new file mode 100644
+index 0000000000..9b9e0af559
+--- /dev/null
++++ b/Source/WebKit/WPEPlatform/wpe/WPEBufferBroadcomNexus.h
+@@ -0,0 +1,44 @@
++/*
++ * Copyright (C) 2026 Igalia S.L.
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ * 1. Redistributions of source code must retain the above copyright
++ *    notice, this list of conditions and the following disclaimer.
++ * 2. Redistributions in binary form must reproduce the above copyright
++ *    notice, this list of conditions and the following disclaimer in the
++ *    documentation and/or other materials provided with the distribution.
++ *
++ * THIS SOFTWARE IS PROVIDED BY APPLE COMPUTER, INC. ``AS IS'' AND ANY
++ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++ * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
++ * PURPOSE ARE DISCLAIMED.  IN NO EVENT SHALL APPLE COMPUTER, INC. OR
++ * CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
++ * EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
++ * PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
++ * PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY
++ * OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ */
++
++#ifndef WPEBufferBroadcomNexus_h
++#define WPEBufferBroadcomNexus_h
++
++#include <glib-object.h>
++#include <wpe/WPEBuffer.h>
++
++G_BEGIN_DECLS
++
++#define WPE_TYPE_BUFFER_BROADCOM_NEXUS (wpe_buffer_broadcom_nexus_get_type())
++WPE_API G_DECLARE_FINAL_TYPE (WPEBufferBroadcomNexus, wpe_buffer_broadcom_nexus, WPE, BUFFER_BROADCOM_NEXUS, WPEBuffer)
++
++WPE_API WPEBufferBroadcomNexus *wpe_buffer_broadcom_nexus_new                (WPEDisplay *display, uintptr_t surface_handle);
++WPE_API uintptr_t               wpe_buffer_broadcom_nexus_get_surface_handle (WPEBufferBroadcomNexus *buffer);
++WPE_API GBytes                 *wpe_buffer_broadcom_nexus_get_memory         (WPEBufferBroadcomNexus *buffer, unsigned short* width, unsigned short* height, unsigned int* stride);
++WPE_API void                    wpe_buffer_broadcom_nexus_surface_flush      (WPEBufferBroadcomNexus *buffer);
++
++G_END_DECLS
++
++#endif /* WPEBufferBroadcomNexus_h */
+diff --git a/Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp b/Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp
+index 583dd05f5a..b5ef5bd0da 100644
+--- a/Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/wayland/WPEDisplayWayland.cpp
+@@ -58,6 +58,10 @@
+ #include <wtf/text/CString.h>
+ #include <wtf/text/StringView.h>
+ 
++#if USE(NEXUS)
++#include <nxclient.h>
++#endif
++
+ // These includes need to be in this order because wayland-egl.h defines WL_EGL_PLATFORM
+ // and egl.h checks that to decide whether it's Wayland platform.
+ #include <wayland-egl.h>
+@@ -105,6 +109,9 @@ struct _WPEDisplayWaylandPrivate {
+     Vector<GRefPtr<WPEScreen>, 1> screens;
+     GRefPtr<WPEClipboard> clipboard;
+     GRefPtr<GSource> eventSource;
++#if USE(NEXUS)
++    bool nexusConnected;
++#endif
+ };
+ WEBKIT_DEFINE_FINAL_TYPE_WITH_CODE(WPEDisplayWayland, wpe_display_wayland, WPE_TYPE_DISPLAY, WPEDisplay,
+     wpeEnsureExtensionPointsRegistered();
+@@ -249,6 +256,12 @@ static void wpeDisplayWaylandDispose(GObject* object)
+     g_clear_pointer(&priv->xdgWMBase, xdg_wm_base_destroy);
+     g_clear_pointer(&priv->wlCompositor, wl_compositor_destroy);
+     g_clear_pointer(&priv->wlDisplay, wl_display_disconnect);
++#if USE(NEXUS)
++    if (priv->nexusConnected) {
++        NxClient_Uninit();
++        priv->nexusConnected = false;
++    }
++#endif
+ 
+     G_OBJECT_CLASS(wpe_display_wayland_parent_class)->dispose(object);
+ }
+@@ -468,6 +481,19 @@ static gboolean wpeDisplayWaylandSetup(WPEDisplayWayland* display, GError** erro
+     if (priv->wlSeat || priv->linuxDMABuf || !priv->screens.isEmpty())
+         wl_display_roundtrip(priv->wlDisplay);
+ 
++#if USE(NEXUS)
++    if (!priv->nexusConnected) {
++        NxClient_JoinSettings joinSettings;
++        NxClient_GetDefaultJoinSettings(&joinSettings);
++        SAFE_SPRINTF(std::span { joinSettings.name }, "%s", "WPEDisplay"_s);
++        NEXUS_Error rc = NxClient_Join(&joinSettings);
++        if (rc == NEXUS_SUCCESS) {
++            priv->nexusConnected = true;
++            g_debug("Joined Nexus on UI process");
++        }
++    }
++#endif
++
+     if (!priv->drmDevice)
+         wpeDisplayWaylandInitializeDRMDeviceFromEGL(display);
+     if (!priv->drmDevice)
+diff --git a/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp b/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+index dac640f3cd..7e45b9a59b 100644
+--- a/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
++++ b/Source/WebKit/WPEPlatform/wpe/wayland/WPEViewWayland.cpp
+@@ -49,6 +49,10 @@
+ #include <wtf/glib/GWeakPtr.h>
+ #include <wtf/glib/WTFGType.h>
+ 
++#if USE(NEXUS)
++#include <wpe/WPEBufferBroadcomNexus.h>
++#endif
++
+ // These includes need to be in this order because wayland-egl.h defines WL_EGL_PLATFORM
+ // and egl.h checks that to decide whether it's Wayland platform.
+ #include <wayland-client-protocol.h>
+@@ -234,6 +238,11 @@ public:
+     {
+     }
+ 
++    SharedMemoryBuffer(WPEView* view, wl_buffer* buffer)
++        : WaylandBuffer(view, buffer)
++    {
++    }
++
+     virtual ~SharedMemoryBuffer() = default;
+ 
+     WPE::WaylandSHMPool* wlPool() const { return m_wlPool.get(); }
+@@ -343,6 +352,83 @@ static SharedMemoryBuffer* sharedMemoryBufferCreate(WPEView* view, GBytes* bytes
+     return new SharedMemoryBuffer(view, WTF::move(wlPool), offset, width, height, stride);
+ }
+ 
++#if USE(NEXUS)
++static struct wl_buffer* createWaylandBufferFromNexus(WPEView* view, WPEBuffer* buffer, GError** error)
++{
++    static PFNEGLCREATEWAYLANDBUFFERFROMIMAGEWL s_eglCreateWaylandBufferFromImageWL;
++    static bool checkWlBufferFromImage;
++
++    GUniqueOutPtr<GError> bufferError;
++    auto* eglDisplay = wpe_display_get_egl_display(wpe_view_get_display(view), &bufferError.outPtr());
++    if (!eglDisplay) {
++        g_set_error(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: can't create Wayland buffer because failed to get EGL display: %s", bufferError->message);
++        return nullptr;
++    }
++
++    /* do this once at the beginning so we know if we can use images */
++    if (!checkWlBufferFromImage && !s_eglCreateWaylandBufferFromImageWL) {
++        if (epoxy_has_egl_extension(eglDisplay, "EGL_WL_create_wayland_buffer_from_image"))
++            s_eglCreateWaylandBufferFromImageWL = reinterpret_cast<PFNEGLCREATEWAYLANDBUFFERFROMIMAGEWL>(epoxy_eglGetProcAddress("eglCreateWaylandBufferFromImageWL"));
++        checkWlBufferFromImage = true;
++    }
++
++    auto* bufferBCM = WPE_BUFFER_BROADCOM_NEXUS(buffer);
++
++    if (auto* sharedMemoryBuffer = static_cast<SharedMemoryBuffer*>(wpe_buffer_get_user_data(buffer))) {
++        if (!s_eglCreateWaylandBufferFromImageWL) {
++            GBytes* bytes = wpe_buffer_broadcom_nexus_get_memory(bufferBCM, nullptr, nullptr, nullptr);
++            if (!bytes) {
++                g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: couldn't get a suitable buffer");
++                return nullptr;
++            }
++            sharedMemoryBuffer->wlPool()->write(WTF::span(bytes));
++            wpe_buffer_broadcom_nexus_surface_flush(bufferBCM);
++        }
++        return sharedMemoryBuffer->wlBuffer();
++    }
++
++    SharedMemoryBuffer* sharedMemoryBuffer;
++
++    if (s_eglCreateWaylandBufferFromImageWL) {
++        auto eglImage = wpe_buffer_import_to_egl_image(buffer, &bufferError.outPtr());
++        if (!eglImage) {
++            g_set_error(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: failed to import buffer to EGL image: %s", bufferError->message);
++            return nullptr;
++        }
++
++        auto* wlBuffer = s_eglCreateWaylandBufferFromImageWL(eglDisplay, eglImage);
++        if (!wlBuffer) {
++            g_set_error(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: eglCreateWaylandBufferFromImageWL failed with error %#04x", eglGetError());
++            return nullptr;
++        }
++
++        sharedMemoryBuffer = new SharedMemoryBuffer(view, wlBuffer);
++    } else {
++        unsigned short width, height;
++        unsigned int stride;
++
++        GBytes* bytes = wpe_buffer_broadcom_nexus_get_memory(bufferBCM, &width, &height, &stride);
++        if (!bytes) {
++            g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: couldn't get a suitable buffer");
++            return nullptr;
++        }
++
++        sharedMemoryBuffer = sharedMemoryBufferCreate(view, bytes, width, height, stride);
++        wpe_buffer_broadcom_nexus_surface_flush(bufferBCM);
++    }
++
++    if (!sharedMemoryBuffer) {
++        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Failed to render buffer: can't create Wayland buffer because failed to create shared memory");
++        return nullptr;
++    }
++
++    wl_buffer_add_listener(sharedMemoryBuffer->wlBuffer(), &bufferListener, buffer);
++
++    wpe_buffer_set_user_data(buffer, sharedMemoryBuffer, reinterpret_cast<GDestroyNotify>(waylandBufferDestroy));
++    return sharedMemoryBuffer->wlBuffer();
++}
++#endif
++
+ static struct wl_buffer* createWaylandBufferSHM(WPEView* view, WPEBuffer* buffer, GError** error)
+ {
+     if (auto* sharedMemoryBuffer = static_cast<SharedMemoryBuffer*>(wpe_buffer_get_user_data(buffer))) {
+@@ -377,6 +463,10 @@ static struct wl_buffer* createWaylandBuffer(WPEView* view, WPEBuffer* buffer, G
+         wlBuffer = createWaylandBufferFromDMABuf(view, buffer, error);
+     else if (WPE_IS_BUFFER_SHM(buffer))
+         wlBuffer = createWaylandBufferSHM(view, buffer, error);
++#if USE(NEXUS)
++    else if (WPE_IS_BUFFER_BROADCOM_NEXUS(buffer))
++        wlBuffer = createWaylandBufferFromNexus(view, buffer, error);
++#endif
+     else
+         RELEASE_ASSERT_NOT_REACHED();
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+index f33f39bd0e..cba3e56101 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.cpp
+@@ -74,6 +74,12 @@
+ #include <wtf/android/RefPtrAndroid.h>
+ #endif
+ 
++#if USE(NEXUS)
++#include <nexus_platform.h>
++#include <nexus_surface.h>
++#include <drm_fourcc.h>
++#endif
++
+ #if USE(GLIB_EVENT_LOOP)
+ #include <wtf/glib/RunLoopSourcePriority.h>
+ #endif
+@@ -126,7 +132,7 @@ AcceleratedSurface::AcceleratedSurface(WebPage& webPage, Function<void()>&& fram
+     auto color = webPage.backgroundColor();
+     m_backgroundColor = color ? color->toResolvedColorComponentsInColorSpace(WebCore::ColorSpace::SRGB) : white;
+ 
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     if (m_swapChain.type() == SwapChain::Type::EGLImage)
+         m_swapChain.setupBufferFormat(m_webPage->preferredBufferFormats(), isColorOpaque(m_backgroundColor));
+ #endif
+@@ -394,6 +400,94 @@ AcceleratedSurface::RenderTargetEGLImage::RenderTargetEGLImage(uint64_t surfaceI
+ }
+ #endif // USE(GBM)
+ 
++#if USE(NEXUS)
++std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::RenderTargetEGLImage::create(uint64_t surfaceID, const WebCore::IntSize& size, const BufferFormat& bufferFormat)
++{
++    auto& display = WebCore::PlatformDisplay::sharedDisplay();
++    NEXUS_PixelFormat nexusFormat;
++    uint32_t fourcc;
++
++    if (!bufferFormat.fourcc) {
++        // Fall back to a supported format as we don't advertise any
++        // preferred buffer formats right now in the wayland code
++        // (this is only supported for dmabuf right now)
++        fourcc = display.bufferFormats()[0].fourcc.value;
++    } else
++        fourcc = bufferFormat.fourcc;
++
++    switch (fourcc) {
++        case DRM_FORMAT_ARGB8888:
++            nexusFormat = NEXUS_PixelFormat_eA8_R8_G8_B8;
++            break;
++        case DRM_FORMAT_XRGB8888:
++            nexusFormat = NEXUS_PixelFormat_eX8_R8_G8_B8;
++            break;
++        case DRM_FORMAT_ABGR8888:
++            nexusFormat = NEXUS_PixelFormat_eA8_B8_G8_R8;
++            break;
++        case DRM_FORMAT_XBGR8888:
++            nexusFormat = NEXUS_PixelFormat_eX8_B8_G8_R8;
++            break;
++        case DRM_FORMAT_RGBA8888:
++            nexusFormat = NEXUS_PixelFormat_eR8_G8_B8_A8;
++            break;
++        case DRM_FORMAT_RGBX8888:
++            nexusFormat = NEXUS_PixelFormat_eR8_G8_B8_X8;
++            break;
++        case DRM_FORMAT_BGRA8888:
++            nexusFormat = NEXUS_PixelFormat_eB8_G8_R8_A8;
++            break;
++        case DRM_FORMAT_BGRX8888:
++            nexusFormat = NEXUS_PixelFormat_eB8_G8_R8_X8;
++            break;
++        case DRM_FORMAT_RGB565:
++            nexusFormat = NEXUS_PixelFormat_eR5_G6_B5;
++            break;
++        case DRM_FORMAT_BGR565:
++            nexusFormat = NEXUS_PixelFormat_eB5_G6_R5;
++            break;
++        default:
++            LOG_ERROR("Failed to create Nexus_Surface of size %dx%d: no valid format found (FourCC=%s)",
++                size.width(), size.height(), FourCC(bufferFormat.fourcc).string().data());
++            return nullptr;
++    }
++
++    NEXUS_SurfaceCreateSettings surfaceCreateSettings;
++    NEXUS_Surface_GetDefaultCreateSettings(&surfaceCreateSettings);
++    // This is needed to be able to back EGLImages with it
++    surfaceCreateSettings.compatibility.graphicsv3d = true;
++    surfaceCreateSettings.pixelFormat = nexusFormat;
++    surfaceCreateSettings.width = size.width();
++    surfaceCreateSettings.height = size.height();
++    surfaceCreateSettings.heap = NEXUS_Platform_GetFramebufferHeap(NEXUS_OFFSCREEN_SURFACE);
++    NEXUS_SurfaceHandle surfaceHandle = NEXUS_Surface_Create(&surfaceCreateSettings);
++
++    if (surfaceHandle == nullptr) {
++        LOG_ERROR("Failed to create Nexus_Surface of size %dx%d: surface allocation failed (FourCC=%s)",
++            size.width(), size.height(), FourCC(bufferFormat.fourcc).string().data());
++        return nullptr;
++    }
++
++    const Vector<EGLint> attributesList { EGL_NONE };
++    auto image = display.createEGLImage(EGL_NO_CONTEXT, EGL_NATIVE_PIXMAP_KHR, (EGLClientBuffer)surfaceHandle, attributesList);
++    if (image == EGL_NO_IMAGE) {
++        LOG_ERROR("Failed to bind Nexus_Surface to an EGLImage. EGL error: %#04x", eglGetError());
++        return nullptr;
++    }
++
++    return makeUnique<RenderTargetEGLImage>(surfaceID, size, image, surfaceHandle);
++}
++
++AcceleratedSurface::RenderTargetEGLImage::RenderTargetEGLImage(uint64_t surfaceID, const WebCore::IntSize& size, EGLImage image, NEXUS_SurfaceHandle surfaceHandle)
++    : RenderTargetShareableBuffer(surfaceID, size)
++    , m_image(image)
++{
++    initializeColorBuffer();
++    // surfaceHandle will be owned by WPEBuffer once initialized in backing store, not freed here
++    WebProcess::singleton().parentProcessConnection()->send(Messages::AcceleratedBackingStore::DidCreateNexusSurface(m_id, reinterpret_cast<uintptr_t>(surfaceHandle)), surfaceID);
++}
++#endif
++
+ #if OS(ANDROID)
+ static uint64_t usageToAHardwareBufferUsage(RendererBufferFormat::Usage usage)
+ {
+@@ -463,7 +557,7 @@ AcceleratedSurface::RenderTargetEGLImage::RenderTargetEGLImage(uint64_t surfaceI
+ }
+ #endif // OS(ANDROID)
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ void AcceleratedSurface::RenderTargetEGLImage::initializeColorBuffer()
+ {
+     glGenRenderbuffers(1, &m_colorBuffer);
+@@ -728,6 +822,11 @@ AcceleratedSurface::SwapChain::SwapChain(uint64_t surfaceID, RenderingPurpose re
+             m_type = renderingPurpose == RenderingPurpose::Composited ? Type::SharedMemory : Type::SharedMemoryWithoutGL;
+         break;
+ #endif
++#if USE(NEXUS)
++    case PlatformDisplay::Type::BroadcomNexus:
++        m_type = Type::EGLImage;
++        break;
++#endif
+ #if OS(ANDROID)
+     case PlatformDisplay::Type::Android:
+         m_type = Type::EGLImage;
+@@ -746,7 +845,7 @@ AcceleratedSurface::SwapChain::SwapChain(uint64_t surfaceID, RenderingPurpose re
+     }
+ }
+ 
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void AcceleratedSurface::SwapChain::setupBufferFormat(const Vector<RendererBufferFormat>& preferredFormats, bool isOpaque)
+ {
+     auto isOpaqueFormat = [](FourCC fourcc) -> bool {
+@@ -841,7 +940,7 @@ std::unique_ptr<AcceleratedSurface::RenderTarget> AcceleratedSurface::SwapChain:
+ {
+     switch (m_type) {
+ #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     case Type::EGLImage:
+         return RenderTargetEGLImage::create(m_surfaceID, m_size, m_bufferFormat);
+ #endif
+@@ -873,7 +972,7 @@ AcceleratedSurface::RenderTarget* AcceleratedSurface::SwapChain::nextTarget()
+         return m_lockedTargets[0].get();
+ #endif
+ 
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     if (m_type == Type::EGLImage) {
+         Locker locker { m_bufferFormatLock };
+         if (m_bufferFormatChanged) {
+@@ -976,7 +1075,7 @@ void AcceleratedSurface::SwapChain::addDamage(const std::optional<Damage>& damag
+ }
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void AcceleratedSurface::preferredBufferFormatsDidChange()
+ {
+     if (m_swapChain.type() != SwapChain::Type::EGLImage)
+@@ -1015,7 +1114,7 @@ void AcceleratedSurface::backgroundColorDidChange()
+     if (isOpaque == wasOpaque)
+         return;
+ 
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     if (m_swapChain.type() == SwapChain::Type::EGLImage)
+         m_swapChain.setupBufferFormat(m_webPage->preferredBufferFormats(), isOpaque);
+ #endif
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+index 1c63d62650..c58b7b5798 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/AcceleratedSurface.h
+@@ -39,7 +39,7 @@
+ #include <wtf/WeakRef.h>
+ #include <wtf/unix/UnixFileDescriptor.h>
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ #include "RendererBufferFormat.h"
+ #include <atomic>
+ #include <wtf/Lock.h>
+@@ -51,11 +51,15 @@
+ struct gbm_bo;
+ #endif
+ 
++#if USE(NEXUS)
++#include <nexus_surface.h>
++#endif
++
+ #if OS(ANDROID)
+ typedef struct AHardwareBuffer AHardwareBuffer;
+ #endif
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+ typedef void *EGLImage;
+ #endif
+ 
+@@ -141,7 +145,7 @@ public:
+     void didCreateCompositingRunLoop(WTF::RunLoop&);
+     void willDestroyCompositingRunLoop();
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange();
+ #endif
+ 
+@@ -226,7 +230,7 @@ private:
+         WebCore::IntSize m_initialSize;
+     };
+ 
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     struct BufferFormat {
+         BufferFormat() = default;
+         BufferFormat(const BufferFormat&) = delete;
+@@ -273,6 +277,9 @@ private:
+         RenderTargetEGLImage(uint64_t, const WebCore::IntSize&, EGLImage, uint32_t format, Vector<WTF::UnixFileDescriptor>&&, Vector<uint32_t>&& offsets, Vector<uint32_t>&& strides, uint64_t modifier, RendererBufferFormat::Usage);
+ #if OS(ANDROID)
+         RenderTargetEGLImage(uint64_t, const WebCore::IntSize&, EGLImage, RefPtr<AHardwareBuffer>&&);
++#endif
++#if USE(NEXUS)
++        RenderTargetEGLImage(uint64_t, const WebCore::IntSize&, EGLImage, NEXUS_SurfaceHandle);
+ #endif
+         ~RenderTargetEGLImage();
+ 
+@@ -355,7 +362,7 @@ private:
+         enum class Type {
+             Invalid,
+ #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+             EGLImage,
+ #endif
+             SharedMemory,
+@@ -379,7 +386,7 @@ private:
+         void addDamage(const std::optional<WebCore::Damage>&);
+ #endif
+ 
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+         void setupBufferFormat(const Vector<RendererBufferFormat>&, bool);
+ #endif
+ 
+@@ -400,7 +407,7 @@ private:
+         WebCore::IntSize m_size;
+         Vector<std::unique_ptr<RenderTarget>, s_maximumBuffers> m_freeTargets;
+         Vector<std::unique_ptr<RenderTarget>, s_maximumBuffers> m_lockedTargets;
+-#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || ENABLE(WPE_PLATFORM)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+         Lock m_bufferFormatLock;
+         BufferFormat m_bufferFormat WTF_GUARDED_BY_LOCK(m_bufferFormatLock);
+         bool m_bufferFormatChanged WTF_GUARDED_BY_LOCK(m_bufferFormatLock) { false };
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+index 663fc1a133..02d3de4916 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.cpp
+@@ -665,7 +665,7 @@ void DrawingAreaCoordinatedGraphics::didDiscardBackingStore()
+     m_dirtyRegion = m_webPage->bounds();
+ }
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void DrawingAreaCoordinatedGraphics::preferredBufferFormatsDidChange()
+ {
+     if (m_layerTreeHost)
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
+index 4ec87e99b5..ca6c8a98ff 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/DrawingAreaCoordinatedGraphicsGLib.h
+@@ -70,7 +70,7 @@ private:
+     bool enterAcceleratedCompositingModeIfNeeded() override;
+     void backgroundColorDidChange() override;
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM)|| OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM)|| OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange() override;
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
+index bc3b95e1a3..df54ab74fd 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.cpp
+@@ -563,7 +563,7 @@ void LayerTreeHost::commitTransientZoom(double scale, FloatPoint origin)
+ }
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void LayerTreeHost::preferredBufferFormatsDidChange()
+ {
+     m_compositor->preferredBufferFormatsDidChange();
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
+index c78dc0d0b3..6eb98a0ef7 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/LayerTreeHost.h
+@@ -113,7 +113,7 @@ public:
+     void foreachRegionInDamageHistoryForTesting(Function<void(const WebCore::Region&)>&&);
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange();
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+index ed50de7818..f847db7f74 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.cpp
+@@ -202,7 +202,7 @@ void ThreadedCompositor::backgroundColorDidChange()
+     m_surface->backgroundColorDidChange();
+ }
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void ThreadedCompositor::preferredBufferFormatsDidChange()
+ {
+     ASSERT(RunLoop::isMain());
+diff --git a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
+index 14e1255b0c..c0fa8b7a33 100644
+--- a/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
++++ b/Source/WebKit/WebProcess/WebPage/CoordinatedGraphics/ThreadedCompositor.h
+@@ -66,7 +66,7 @@ public:
+     int maxTextureSize() const { return m_maxTextureSize; }
+ 
+     void backgroundColorDidChange();
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange();
+ #endif
+     void pendingTilesDidChange();
+diff --git a/Source/WebKit/WebProcess/WebPage/DrawingArea.h b/Source/WebKit/WebProcess/WebPage/DrawingArea.h
+index 9c2d845b99..8c469b075e 100644
+--- a/Source/WebKit/WebProcess/WebPage/DrawingArea.h
++++ b/Source/WebKit/WebProcess/WebPage/DrawingArea.h
+@@ -174,7 +174,7 @@ public:
+     virtual void backgroundColorDidChange() { };
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     virtual void preferredBufferFormatsDidChange() { }
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.cpp b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+index e09d7ad6cb..ffaaea60bf 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.cpp
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.cpp
+@@ -693,7 +693,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
+     , m_overriddenMediaType { WTF::move(parameters.overriddenMediaType) }
+     , m_processDisplayName { WTF::move(parameters.processDisplayName) }
+ #if PLATFORM(GTK) || PLATFORM(WPE)
+-#if USE(GBM) || OS(ANDROID)
++#if USE(GBM) || OS(ANDROID) || USE(NEXUS)
+     , m_preferredBufferFormats(WTF::move(parameters.preferredBufferFormats))
+ #endif
+ #endif
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.h b/Source/WebKit/WebProcess/WebPage/WebPage.h
+index 0d4b7973b6..68bdc2d56c 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.h
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.h
+@@ -492,7 +492,7 @@ enum class WebEventType : uint32_t;
+ struct ContentWorldData;
+ struct ContentWorldIdentifierType;
+ struct CoreIPCAuditToken;
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ struct RendererBufferFormat;
+ #endif
+ struct DataDetectionResult;
+@@ -2029,7 +2029,7 @@ public:
+     const Logger& logger() const;
+     uint64_t logIdentifier() const;
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     const Vector<RendererBufferFormat>& preferredBufferFormats() const { return m_preferredBufferFormats; }
+ #endif
+ 
+@@ -2603,7 +2603,7 @@ private:
+     void getRenderProcessInfo(CompletionHandler<void(RenderProcessInfo&&)>&&);
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     void preferredBufferFormatsDidChange(Vector<RendererBufferFormat>&&);
+ #endif
+ 
+@@ -3166,7 +3166,7 @@ private:
+     WebCore::Color m_accentColor;
+ #endif
+ 
+-#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID))
++#if (PLATFORM(GTK) || PLATFORM(WPE)) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     Vector<RendererBufferFormat> m_preferredBufferFormats;
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+index e5076ed324..28557fe4bb 100644
+--- a/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
++++ b/Source/WebKit/WebProcess/WebPage/WebPage.messages.in
+@@ -745,7 +745,7 @@ messages -> WebPage WantsAsyncDispatchMessage {
+     GetRenderProcessInfo() -> (struct WebKit::RenderProcessInfo info)
+ #endif
+ 
+-#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if PLATFORM(WPE) && ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+     PreferredBufferFormatsDidChange(Vector<WebKit::RendererBufferFormat> preferredBufferFormats)
+ #endif
+ 
+diff --git a/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp b/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp
+index 8ab01cf5bd..4addaefc41 100644
+--- a/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp
++++ b/Source/WebKit/WebProcess/WebPage/glib/WebPageGLib.cpp
+@@ -277,6 +277,11 @@ void WebPage::getRenderProcessInfo(CompletionHandler<void(RenderProcessInfo&&)>&
+         }
+         break;
+ #endif
++#if USE(NEXUS)
++    case PlatformDisplay::Type::BroadcomNexus:
++        info.platform = "BroadcomNexus"_s;
++        break;
++#endif
+ #endif
+ #if OS(ANDROID)
+     case PlatformDisplay::Type::Android:
+diff --git a/Source/WebKit/WebProcess/WebPage/wpe/WebPageWPE.cpp b/Source/WebKit/WebProcess/WebPage/wpe/WebPageWPE.cpp
+index 22443c79bb..5917c8134d 100644
+--- a/Source/WebKit/WebProcess/WebPage/wpe/WebPageWPE.cpp
++++ b/Source/WebKit/WebProcess/WebPage/wpe/WebPageWPE.cpp
+@@ -43,7 +43,7 @@ bool WebPage::platformCanHandleRequest(const ResourceRequest&)
+     return false;
+ }
+ 
+-#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID))
++#if ENABLE(WPE_PLATFORM) && (USE(GBM) || OS(ANDROID) || USE(NEXUS))
+ void WebPage::preferredBufferFormatsDidChange(Vector<RendererBufferFormat>&& preferredBufferFormats)
+ {
+     m_preferredBufferFormats = WTF::move(preferredBufferFormats);
+diff --git a/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp b/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
+index 4e4eaac546..b10f181e30 100644
+--- a/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
++++ b/Source/WebKit/WebProcess/glib/WebProcessGLib.cpp
+@@ -66,6 +66,10 @@
+ #include <WebCore/PlatformDisplaySurfaceless.h>
+ #endif
+ 
++#if USE(NEXUS)
++#include <WebCore/PlatformDisplayBroadcomNexus.h>
++#endif
++
+ #if OS(ANDROID)
+ #include <WebCore/PlatformDisplayAndroid.h>
+ #endif
+@@ -153,6 +157,13 @@ void WebProcess::initializePlatformDisplayIfNeeded() const
+     }
+ #endif
+ 
++#if USE(NEXUS)
++    if (auto display = PlatformDisplayBroadcomNexus::create()) {
++        PlatformDisplay::setSharedDisplay(WTF::move(display));
++        return;
++    }
++#endif
++
+ #if OS(ANDROID)
+     if (auto display = PlatformDisplayAndroid::create()) {
+         PlatformDisplay::setSharedDisplay(WTF::move(display));
+diff --git a/Source/cmake/OptionsWPE.cmake b/Source/cmake/OptionsWPE.cmake
+index 66ad374b58..5c4e281324 100644
+--- a/Source/cmake/OptionsWPE.cmake
++++ b/Source/cmake/OptionsWPE.cmake
+@@ -99,12 +99,14 @@ WEBKIT_OPTION_DEFINE(ENABLE_WPE_PLATFORM "Whether to enable the WPEPlatform libr
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_PLATFORM_DRM "Whether to enable support for DRM platform" PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_PLATFORM_HEADLESS "Whether to enable support for headless platform" PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_PLATFORM_WAYLAND "Whether to enable support for Wayland platform" PUBLIC ON)
++WEBKIT_OPTION_DEFINE(ENABLE_WPE_PLATFORM_BROADCOM_NEXUS "Whether to enable suppot for Broadcom Nexus platform" PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_LEGACY_API "Whether to enable the WPE legacy API (libwpe)" PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_QT_API "Whether to enable support for the Qt/QML plugin" PUBLIC ${ENABLE_DEVELOPER_MODE})
+ WEBKIT_OPTION_DEFINE(ENABLE_WPE_1_1_API "Whether to build WPE 1.1 instead of WPE 2.0" PUBLIC OFF)
+ WEBKIT_OPTION_DEFINE(USE_ATK "Whether to enable usage of ATK." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_FLITE "Whether to enable usage of Flite for speech synthesis." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_GBM "Whether to enable usage of GBM." PUBLIC ON)
++WEBKIT_OPTION_DEFINE(USE_NEXUS "Whether to enable usage of Broadcom Nexus." PUBLIC OFF)
+ WEBKIT_OPTION_DEFINE(USE_LIBBACKTRACE "Whether to enable usage of libbacktrace." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_LIBDRM "Whether to enable usage of libdrm." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_LIBHYPHEN "Whether to enable the default automatic hyphenation implementation." PUBLIC ON)
+@@ -145,7 +147,9 @@ endif ()
+ 
+ WEBKIT_OPTION_DEPEND(ENABLE_GPU_PROCESS USE_GBM)
+ WEBKIT_OPTION_DEPEND(ENABLE_WPE_PLATFORM_DRM USE_GBM)
++WEBKIT_OPTION_DEPEND(ENABLE_WPE_PLATFORM_BROADCOM_NEXUS USE_NEXUS)
+ WEBKIT_OPTION_DEPEND(USE_GBM USE_LIBDRM)
++WEBKIT_OPTION_DEPEND(USE_NEXUS USE_LIBDRM)
+ WEBKIT_OPTION_DEPEND(USE_EXTERNAL_HOLEPUNCH ENABLE_VIDEO)
+ WEBKIT_OPTION_DEPEND(ENABLE_WEBXR ENABLE_GAMEPAD)
+ 
+@@ -305,6 +309,11 @@ if (ENABLE_WPE_PLATFORM)
+         set(WPE_PLATFORM_WAYLAND ON)
+     endif ()
+ 
++    if (ENABLE_WPE_PLATFORM_BROADCOM_NEXUS)
++        SET_AND_EXPOSE_TO_BUILD(ENABLE_WPE_PLATFORM_BROADCOM_NEXUS ON)
++        set(WPE_PLATFORM_BROADCOM_NEXUS ON)
++    endif ()
++
+     if (ENABLE_GAMEPAD)
+         find_package(Manette 0.2.4)
+         if (Manette_FOUND)
+@@ -315,6 +324,7 @@ else ()
+     SET_AND_EXPOSE_TO_BUILD(ENABLE_WPE_PLATFORM_DRM OFF)
+     SET_AND_EXPOSE_TO_BUILD(ENABLE_WPE_PLATFORM_HEADLESS OFF)
+     SET_AND_EXPOSE_TO_BUILD(ENABLE_WPE_PLATFORM_WAYLAND OFF)
++    SET_AND_EXPOSE_TO_BUILD(ENABLE_WPE_PLATFORM_BROADCOM_NEXUS OFF)
+ endif ()
+ 
+ if (ENABLE_WPE_QT_API)
+diff --git a/Tools/wpe/backends/fdo/WindowViewBackend.h b/Tools/wpe/backends/fdo/WindowViewBackend.h
+index 2e80836cbb..bc5a0c020f 100644
+--- a/Tools/wpe/backends/fdo/WindowViewBackend.h
++++ b/Tools/wpe/backends/fdo/WindowViewBackend.h
+@@ -36,7 +36,8 @@ typedef void* EGLConfig;
+ typedef void* EGLContext;
+ typedef void* EGLDisplay;
+ typedef void* EGLSurface;
+-typedef struct wl_egl_window *EGLNativeWindowType;
++
++struct wl_egl_window;
+ 
+ // Manually provide the EGL_CAST C++ definition in case eglplatform.h doesn't provide it.
+ #ifndef EGL_CAST
+-- 
+2.52.0
+

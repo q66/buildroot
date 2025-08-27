@@ -156,3 +156,11 @@ libbrotli*
 libopus*
 muprof
 inspector.gresource
+MiniBrowser
+*WPEBackend*
+*WPEPlatform*
+libdrm.so.2
+libnx*
+nxserver
+*nexus*
+libwayland*
